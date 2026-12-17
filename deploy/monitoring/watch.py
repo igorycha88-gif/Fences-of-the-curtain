@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import time
 import urllib.request
+from urllib.parse import urlencode
 from pathlib import Path
 
 STATE = Path('/var/lib/fences-watch/state.json')
@@ -61,8 +62,9 @@ def checks(now):
         logging.warning('health: %s', type(exc).__name__)
         yield 'Сайт недоступен', True, 60
     try:
-        query = 'up%20or%20redis_up%20or%20pg_up%20or%20nginx_up'
-        with urllib.request.urlopen('http://127.0.0.1:9090/api/v1/query?query=' + query, timeout=3) as response:
+        # A PromQL "or" drops source metrics with the same labels as up.
+        query = urlencode({'query': '{__name__=~"up|redis_up|pg_up|nginx_up"}'})
+        with urllib.request.urlopen('http://127.0.0.1:9090/api/v1/query?' + query, timeout=3) as response:
             rows = json.load(response)['data']['result']
         values = {(r['metric']['__name__'], r['metric']['job']): float(r['value'][1]) for r in rows}
         for metric, job in [('redis_up', 'redis'), ('pg_up', 'postgres'), ('nginx_up', 'nginx')]:
