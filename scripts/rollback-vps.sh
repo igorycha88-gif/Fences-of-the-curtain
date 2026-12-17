@@ -123,16 +123,8 @@ fi
 
 # ── 6. Switch nginx ──────────────────────────────────────────────────────────
 
-mkdir -p /etc/nginx/conf.d
-cat > "$NGINX_UPSTREAM_FILE" <<EOF
-upstream app {
-    server 127.0.0.1:${BLUE_PORT};
-    keepalive 32;
-}
-EOF
-
-nginx -t 2>&1 && nginx -s reload 2>&1
-log "Nginx reloaded"
+source "$APP_DIR/scripts/nginx-switch.sh"
+switch_nginx "$BLUE_PORT" || fatal "Rollback route not confirmed"
 
 # ── 7. Success ───────────────────────────────────────────────────────────────
 

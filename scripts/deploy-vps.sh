@@ -74,45 +74,7 @@ wait_for_health() {
     return 1
 }
 
-switch_nginx() {
-    local target_port="$1"
-
-    mkdir -p /etc/nginx/conf.d
-
-    cat > "$NGINX_UPSTREAM_FILE" <<EOF
-upstream app {
-    server 127.0.0.1:${target_port};
-    keepalive 32;
-}
-EOF
-
-    NGINX_MAIN="/etc/nginx/nginx.conf"
-    if [ -f "$NGINX_MAIN" ] && ! grep -q "include.*conf.d" "$NGINX_MAIN"; then
-        log "  Patching nginx.conf to include conf.d..."
-        sed -i '/http {/a \    include /etc/nginx/conf.d/*.conf;' "$NGINX_MAIN"
-    fi
-
-    for site_conf in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
-        if [ -f "$site_conf" ] && [ "$site_conf" != "$NGINX_UPSTREAM_FILE" ] && grep -q "upstream app" "$site_conf"; then
-            log "  Removing inline upstream from $site_conf (using conf.d instead)..."
-            sed -i '/upstream app {/,/}/d' "$site_conf"
-        fi
-    done
-
-    if ! nginx -t 2>&1; then
-        log "  FATAL: nginx config test failed"
-        cat "$NGINX_UPSTREAM_FILE"
-        nginx -T 2>&1 | tail -20 | tee -a "$DEPLOY_LOG"
-        fatal "nginx -t failed after upstream change"
-    fi
-
-    nginx -s reload 2>&1 || {
-        log "  WARN: nginx -s reload failed, trying systemctl..."
-        systemctl reload nginx 2>/dev/null || log "  WARN: systemctl reload also failed"
-    }
-
-    log "  nginx upstream switched to port ${target_port}"
-}
+source "$APP_DIR/scripts/nginx-switch.sh"
 
 DEPLOY_START=$(date +%s)
 cd "$APP_DIR" || fatal "App dir not found: $APP_DIR"
@@ -264,6 +226,7 @@ deploy_blue_green() {
     log "── Blue-Green Deploy ──"
 
     # 5a. Clean up any leftover green
+    verify_nginx_route "$BLUE_PORT" || fatal "Cannot confirm BLUE before GREEN cleanup"
     docker rm -f fences-app-green 2>/dev/null || true
 
     # 5b. Start GREEN on alternate port
