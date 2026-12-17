@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from 'dns';
+import logger from './logger';
 
 type Dispatcher = { dispatch: unknown };
 
@@ -52,15 +53,15 @@ export function getTelegramDispatcher(): Dispatcher | undefined {
 
       if (ips.length > 0) {
         _dispatcher = createDirectIpDispatcher(ips);
-        console.log(`[telegram-proxy] Direct-IP mode: api.telegram.org -> ${ips.join(', ')}`);
+        logger.info('Telegram Direct-IP mode enabled', { operation: 'getTelegramDispatcher' });
       } else if (proxyUrl) {
         _dispatcher = createProxyDispatcher(proxyUrl);
-        console.log(`[telegram-proxy] ProxyAgent mode: ${proxyUrl}`);
+        logger.info('Telegram proxy enabled', { operation: 'getTelegramDispatcher' });
       } else {
         _dispatcher = null;
       }
     } catch (error) {
-      console.error('[telegram-proxy] Failed to init dispatcher:', error);
+      logger.error('Telegram dispatcher failed', { operation: 'getTelegramDispatcher', error });
       _dispatcher = null;
     }
   }

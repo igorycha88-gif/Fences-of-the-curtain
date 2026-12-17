@@ -63,14 +63,14 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
 
     it('разворачивает IPv6-mapped IPv4 (::ffff:) в обычный IPv4', async () => {
       fetchMock.mockImplementation((url: string) =>
-        ok({ status: 'success', city: 'Ashburn', regionName: 'Virginia', country: 'United States' })
+        ok({ success: true, city: 'Ashburn', region: 'Virginia', country: 'United States' })
       );
 
       const result = await getCityByIP('::ffff:8.8.8.8');
 
       expect(result).toBe('Ashburn, Virginia, United States');
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://ip-api.com/json/8.8.8.8?fields=status,city,regionName,country',
+        'https://ipwho.is/8.8.8.8?fields=success,city,region,country',
         expect.anything()
       );
     });
@@ -118,10 +118,29 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
     });
   });
 
-  describe('основной провайдер ip-api', () => {
+  describe('основной провайдер ipwho', () => {
+    it('объединяет параллельные запросы', async () => {
+      fetchMock.mockImplementation(() => ok({ success: true, city: 'Москва' }));
+      expect(await Promise.all([getCityByIP('8.8.8.8'), getCityByIP('::ffff:8.8.8.8')]))
+        .toEqual(['Москва', 'Москва']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ограничивает время даже при зависшем Redis', async () => {
+      jest.useFakeTimers();
+      try {
+        mockRedis.get.mockReturnValueOnce(new Promise(() => {}));
+        const result = getCityByIP('8.8.8.8');
+        jest.advanceTimersByTime(3000);
+        await expect(result).resolves.toBeNull();
+        expect(mockLogger.warn).toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
     it('happy path: Россия → «Город, Регион»', async () => {
       fetchMock.mockImplementation((url: string) =>
-        ok({ status: 'success', city: 'Балашиха', regionName: 'Moscow Oblast', country: 'Russia' })
+        ok({ success: true, city: 'Балашиха', region: 'Moscow Oblast', country: 'Russia' })
       );
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBe('Балашиха, Moscow Oblast');
@@ -129,7 +148,7 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(mockLogger.info).toHaveBeenCalledWith(
         'IP lookup resolved',
-        expect.objectContaining({ provider: 'ip-api', module: 'ipLookup', operation: 'getCityByIP' })
+        expect.objectContaining({ provider: 'ipwho', module: 'ipLookup', operation: 'getCityByIP' })
       );
     });
 
@@ -157,68 +176,67 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
       await expect(getCityByIP('8.8.8.8')).resolves.toBe('Ashburn, Virginia');
     });
 
-    it('status=failed → ретрай и переход к фолбэку', async () => {
+    it('нет города → переход к фолбэку', async () => {
       fetchMock.mockImplementation((url: string) =>
-        url.startsWith(IP_API_URL)
-          ? ok({ status: 'failed' })
-          : ok({ success: true, city: 'Ashburn', region: 'Virginia', country: 'United States' })
+        url.startsWith(IPWHO_URL)
+          ? ok({ success: false })
+          : ok({ status: 'success', city: 'Ashburn', regionName: 'Virginia', country: 'United States' })
       );
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBe('Ashburn, Virginia, United States');
 
-      const primaryCalls = fetchMock.mock.calls.filter(([u]: string[]) => u.startsWith(IP_API_URL));
-      expect(primaryCalls).toHaveLength(2);
+      expect(fetchMock.mock.calls.map(([url]) => url.split('?')[0])).toEqual([IPWHO_URL, IP_API_URL]);
       expect(mockLogger.warn).toHaveBeenCalledWith(
         'IP lookup provider returned no city',
-        expect.objectContaining({ provider: 'ip-api' })
+        expect.objectContaining({ provider: 'ipwho' })
       );
     });
   });
 
-  describe('ретраи и фолбэк ipwho.is', () => {
-    it('таймауты основного (DNS-деградация) → 2 попытки, затем успешный фолбэк', async () => {
+  describe('фолбэк ip-api', () => {
+    it('таймаут основного → успешный фолбэк', async () => {
       fetchMock.mockImplementation((url: string) => {
-        if (url.startsWith(IP_API_URL)) {
+        if (url.startsWith(IPWHO_URL)) {
           return Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
         }
-        return ok({ success: true, city: 'Ashburn', region: 'Virginia', country: 'United States' });
+        return ok({ status: 'success', city: 'Ashburn', regionName: 'Virginia', country: 'United States' });
       });
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBe('Ashburn, Virginia, United States');
 
-      expect(fetchMock.mock.calls.filter(([u]: string[]) => u.startsWith(IP_API_URL))).toHaveLength(2);
+      expect(fetchMock.mock.calls.filter(([u]: string[]) => u.startsWith(IP_API_URL))).toHaveLength(1);
       expect(fetchMock.mock.calls.filter(([u]: string[]) => u.startsWith(IPWHO_URL))).toHaveLength(1);
-      expect(mockLogger.error).toHaveBeenCalledWith(
+      expect(mockLogger.warn).toHaveBeenCalledWith(
         'IP lookup provider fetch failed',
-        expect.objectContaining({ provider: 'ip-api', attempt: 1 })
+        expect.objectContaining({ provider: 'ipwho' })
       );
     });
 
-    it('HTTP 429 у основного → 2 попытки, затем фолбэк', async () => {
+    it('HTTP 429 у основного → сразу фолбэк', async () => {
       fetchMock.mockImplementation((url: string) =>
-        url.startsWith(IP_API_URL)
+        url.startsWith(IPWHO_URL)
           ? httpError(429)
-          : ok({ success: true, city: 'Москва', region: 'Москва', country: 'Russia' })
+          : ok({ status: 'success', city: 'Москва', regionName: 'Москва', country: 'Russia' })
       );
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBe('Москва, Москва');
 
-      expect(fetchMock.mock.calls.filter(([u]: string[]) => u.startsWith(IP_API_URL))).toHaveLength(2);
-      expect(mockLogger.error).toHaveBeenCalledWith(
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
         'IP lookup provider HTTP error',
-        expect.objectContaining({ provider: 'ip-api', status: 429 })
+        expect.objectContaining({ provider: 'ipwho', status: 429 })
       );
     });
 
-    it('использует таймаут 6000ms (было 3000ms — не переживает медленный DNS)', async () => {
+    it('ограничивает запрос к одному провайдеру', async () => {
       const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
       fetchMock.mockImplementation(() =>
-        ok({ status: 'success', city: 'Москва', regionName: 'Москва', country: 'Russia' })
+        ok({ success: true, city: 'Москва', region: 'Москва', country: 'Russia' })
       );
 
       await getCityByIP('8.8.8.8');
 
-      expect(timeoutSpy).toHaveBeenCalledWith(6000);
+      expect(timeoutSpy).toHaveBeenCalledWith(1500);
       timeoutSpy.mockRestore();
     });
   });
@@ -259,7 +277,8 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBe('Балашиха, Moscow Oblast');
 
-      expect(fetchMock.mock.calls[0][0]).toContain('http://ip-api.com/json/8.8.8.8');
+      expect(fetchMock.mock.calls[1][0]).toContain('http://ip-api.com/json/8.8.8.8');
+      expect(fetchMock.mock.calls[1][1].dispatcher).toBe(dispatcher);
       expect(mockGetGeoDispatcher).toHaveBeenCalled();
     });
   });
@@ -270,14 +289,13 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBeNull();
 
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(mockLogger.error).toHaveBeenCalledWith(
         'IP lookup failed after all providers',
         expect.objectContaining({
           module: 'ipLookup',
           operation: 'getCityByIP',
-          providers: ['ip-api', 'ipwho'],
-          attemptsPerProvider: 2,
+          providers: ['ipwho', 'ip-api'],
         })
       );
     });
@@ -289,6 +307,20 @@ describe('ipLookupService (ЧТЗ_Фикс_Геолокация_Город_По�
 
       await expect(getCityByIP('8.8.8.8')).resolves.toBeNull();
       expect(mockRedis.setex).not.toHaveBeenCalled();
+    });
+
+    it('приостанавливает запросы после трёх отказов и возобновляет через минуту', async () => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
+      try {
+        fetchMock.mockRejectedValue(new Error('offline'));
+        for (let i = 0; i < 4; i++) await getCityByIP('8.8.8.8');
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+        clock.mockReturnValue(160001);
+        await getCityByIP('8.8.8.8');
+        expect(fetchMock).toHaveBeenCalledTimes(8);
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 });

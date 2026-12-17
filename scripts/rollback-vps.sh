@@ -80,7 +80,7 @@ docker run -d \
     --network host \
     --restart unless-stopped \
     --env-file "$APP_DIR/.env" \
-    -e PORT=${BLUE_PORT} \
+    -e HOSTNAME=127.0.0.1 -e PORT=${BLUE_PORT} --log-opt max-size=20m --log-opt max-file=5 \
     -e NODE_ENV=production \
     -v /var/www/uploads:/app/public/uploads \
     "$GHCR_IMAGE"
@@ -111,7 +111,7 @@ if [ "$HEALTH_OK" -eq 0 ]; then
         --network host \
         --restart unless-stopped \
         --env-file "$APP_DIR/.env" \
-        -e PORT=${BLUE_PORT} \
+        -e HOSTNAME=127.0.0.1 -e PORT=${BLUE_PORT} --log-opt max-size=20m --log-opt max-file=5 \
         -e NODE_ENV=production \
         -v /var/www/uploads:/app/public/uploads \
         "$CURRENT_IMAGE"

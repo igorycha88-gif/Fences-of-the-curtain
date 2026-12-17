@@ -92,14 +92,13 @@ describe('TASK-GRP-BCK-001b: все monitoring-сервисы слушают т�
   });
 });
 
-describe('BUG-002 regression: redis_exporter должен использовать пароль в REDIS_ADDR', () => {
+describe('redis_exporter: отдельная учётная запись ACL', () => {
   const compose = read('docker-compose.monitoring.yml');
 
-  it('REDIS_ADDR содержит пароль (redis://:PASS@host) — метрики ходят', () => {
-    // Было: REDIS_ADDR=redis://127.0.0.1:6379  (без пароля → NOAUTH, unhealthy)
-    // Стало: REDIS_ADDR=redis://:${REDIS_PASSWORD}@127.0.0.1:6379
-    expect(compose).not.toMatch(/REDIS_ADDR=redis:\/\/127\.0\.0\.1/);
-    expect(compose).toMatch(/REDIS_ADDR=redis:\/\/:\$\{REDIS_PASSWORD\}@127\.0\.0\.1:6379/);
+  it('требует пароль экспортера и не раскрывает его в URI', () => {
+    expect(compose).toMatch(/REDIS_ADDR=redis:\/\/127\.0\.0\.1:6379\s/);
+    expect(compose).toContain('REDIS_USER=monitor');
+    expect(compose).toContain('REDIS_PASSWORD=${REDIS_EXPORTER_PASSWORD:?');
   });
 });
 

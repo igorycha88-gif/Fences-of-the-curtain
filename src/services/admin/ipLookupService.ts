@@ -1,11 +1,12 @@
 import { redis } from '@/lib/redis';
 import logger from '@/lib/logger';
 import { getGeoDispatcher } from '@/lib/geo-proxy';
+import { isIP } from 'net';
 
 const CACHE_TTL = 86400;
-const REQUEST_TIMEOUT_MS = 6000;
-const ATTEMPTS_PER_PROVIDER = 2;
-const RETRY_DELAY_MS = 500;
+const REQUEST_TIMEOUT_MS = 1500;
+const pending = new Map<string, Promise<string | null>>();
+const failures = new Map<string, { count: number; until: number }>();
 
 interface GeoFields {
   city: string | null;
@@ -19,24 +20,7 @@ interface GeoProvider {
   parse: (data: Record<string, unknown>) => GeoFields | null;
 }
 
-/**
- * Провайдеры геолокации: основной (ip-api.com, HTTP, лимит 45 req/min)
- * и фолбэк (ipwho.is, HTTPS, бесплатный без ключа).
- * ЧТЗ_Фикс_Геолокация_Город_Пользователя: устойчивость к таймаутам DNS/провайдера.
- */
 const PROVIDERS: GeoProvider[] = [
-  {
-    name: 'ip-api',
-    url: (ip) => `http://ip-api.com/json/${ip}?fields=status,city,regionName,country`,
-    parse: (data) => {
-      if (data.status !== 'success' || !data.city) return null;
-      return {
-        city: data.city as string,
-        region: (data.regionName as string) || null,
-        country: (data.country as string) || null,
-      };
-    },
-  },
   {
     name: 'ipwho',
     url: (ip) => `https://ipwho.is/${ip}?fields=success,city,region,country`,
@@ -45,6 +29,18 @@ const PROVIDERS: GeoProvider[] = [
       return {
         city: data.city as string,
         region: (data.region as string) || (data.regionName as string) || null,
+        country: (data.country as string) || null,
+      };
+    },
+  },
+  {
+    name: 'ip-api',
+    url: (ip) => `http://ip-api.com/json/${ip}?fields=status,city,regionName,country`,
+    parse: (data) => {
+      if (data.status !== 'success' || !data.city) return null;
+      return {
+        city: data.city as string,
+        region: (data.regionName as string) || null,
         country: (data.country as string) || null,
       };
     },
@@ -66,7 +62,7 @@ function normalizeIP(ip: string): string | null {
     return null;
   }
 
-  return ip;
+  return isIP(ip) ? ip : null;
 }
 
 export function formatLocation(fields: GeoFields): string {
@@ -77,90 +73,58 @@ export function formatLocation(fields: GeoFields): string {
   return parts.filter((part): part is string => Boolean(part)).join(', ');
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function fetchFromProvider(provider: GeoProvider, ip: string): Promise<string | null> {
-  for (let attempt = 1; attempt <= ATTEMPTS_PER_PROVIDER; attempt++) {
-    const startedAt = Date.now();
-    try {
-      const init: RequestInit & { dispatcher?: unknown } = {
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      };
-      const dispatcher = getGeoDispatcher();
-      if (dispatcher) {
-        init.dispatcher = dispatcher;
-      }
-      const response = await fetch(provider.url(ip), init as RequestInit);
-
-      if (!response.ok) {
-        logger.error('IP lookup provider HTTP error', {
-          module: 'ipLookup',
-          operation: 'getCityByIP',
-          provider: provider.name,
-          attempt,
-          status: response.status,
-          durationMs: Date.now() - startedAt,
-        });
-        if (attempt < ATTEMPTS_PER_PROVIDER) {
-          await sleep(RETRY_DELAY_MS);
-          continue;
-        }
-        return null;
-      }
-
-      const data: Record<string, unknown> = await response.json();
-      const fields = provider.parse(data);
-
+async function fetchFromProvider(provider: GeoProvider, ip: string, deadline: number) {
+  const startedAt = Date.now();
+  const previous = failures.get(provider.name);
+  if (startedAt >= deadline || (previous && previous.until > startedAt)) return null;
+  const context = { module: 'ipLookup', operation: 'getCityByIP', provider: provider.name };
+  try {
+    const init: RequestInit & { dispatcher?: unknown } = {
+      signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, deadline - startedAt)),
+    };
+    const dispatcher = getGeoDispatcher();
+    if (dispatcher) init.dispatcher = dispatcher;
+    const response = await fetch(provider.url(ip), init);
+    if (response.ok) {
+      const fields = provider.parse(await response.json());
+      failures.delete(provider.name);
       if (!fields) {
-        logger.warn('IP lookup provider returned no city', {
-          module: 'ipLookup',
-          operation: 'getCityByIP',
-          provider: provider.name,
-          attempt,
-          payloadStatus: data.status ?? data.success ?? 'unknown',
-          durationMs: Date.now() - startedAt,
-        });
-        if (attempt < ATTEMPTS_PER_PROVIDER) {
-          await sleep(RETRY_DELAY_MS);
-          continue;
-        }
+        logger.warn('IP lookup provider returned no city', context);
         return null;
       }
-
-      logger.info('IP lookup resolved', {
-        module: 'ipLookup',
-        operation: 'getCityByIP',
-        provider: provider.name,
-        attempt,
-        durationMs: Date.now() - startedAt,
-      });
-
+      logger.info('IP lookup resolved', { ...context, durationMs: Date.now() - startedAt });
       return formatLocation(fields);
-    } catch (error) {
-      logger.error('IP lookup provider fetch failed', {
-        module: 'ipLookup',
-        operation: 'getCityByIP',
-        provider: provider.name,
-        attempt,
-        error,
-        durationMs: Date.now() - startedAt,
-      });
-      if (attempt < ATTEMPTS_PER_PROVIDER) {
-        await sleep(RETRY_DELAY_MS);
-        continue;
-      }
     }
+    logger.warn('IP lookup provider HTTP error', { ...context, status: response.status });
+  } catch (error) {
+    logger.warn('IP lookup provider fetch failed', { ...context, error, durationMs: Date.now() - startedAt });
   }
+  const count = (failures.get(provider.name)?.count ?? 0) + 1;
+  failures.set(provider.name, count >= 3 ? { count: 0, until: Date.now() + 60000 } : { count, until: 0 });
   return null;
 }
 
-export async function getCityByIP(ip: string): Promise<string | null> {
-  const normalizedIP = normalizeIP(ip);
-  if (!normalizedIP) {
-    return null;
-  }
-  ip = normalizedIP;
+export async function getCityByIP(input: string): Promise<string | null> {
+  const ip = normalizeIP(input);
+  if (!ip) return null;
+  const existing = pending.get(ip);
+  if (existing) return existing;
+  let timer: ReturnType<typeof setTimeout>;
+  const budget = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      logger.warn('IP lookup deadline exceeded', { operation: 'getCityByIP' });
+      resolve(null);
+    }, 3000);
+  });
+  const lookup = Promise.race([resolveCity(ip, Date.now() + 3000), budget]).finally(() => {
+    clearTimeout(timer);
+    pending.delete(ip);
+  });
+  pending.set(ip, lookup);
+  return lookup;
+}
 
+async function resolveCity(ip: string, deadline: number): Promise<string | null> {
   const cacheKey = `geo:${ip}`;
 
   try {
@@ -184,7 +148,7 @@ export async function getCityByIP(ip: string): Promise<string | null> {
   }
 
   for (const provider of PROVIDERS) {
-    const location = await fetchFromProvider(provider, ip);
+    const location = await fetchFromProvider(provider, ip, deadline);
     if (location) {
       try {
         await redis.setex(cacheKey, CACHE_TTL, location);
@@ -205,7 +169,6 @@ export async function getCityByIP(ip: string): Promise<string | null> {
     operation: 'getCityByIP',
     ip,
     providers: PROVIDERS.map((p) => p.name),
-    attemptsPerProvider: ATTEMPTS_PER_PROVIDER,
   });
 
   return null;

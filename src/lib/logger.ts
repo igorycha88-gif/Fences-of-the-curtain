@@ -20,6 +20,41 @@ export interface LoggerOptions {
   environment?: 'development' | 'production' | 'test';
 }
 
+const sensitive = /password|passwd|secret|token|authorization|cookie|api[_-]?key|phone|email|address|^ip$|fullName|^name$|^body$|^headers$/i;
+
+function redact(text: string): string {
+  return text
+    .replace(/(:\/\/)[^\s/]+@/g, '$1[redacted]@')
+    .replace(/bot\d+:[\w-]+|Bearer\s+\S+|[\w.+-]+@[\w.-]+|(?:\+?\d[ ()-]?){10,15}/gi, '[redacted]')
+    .replace(/((?:password|secret|token|api[_-]?key|authorization|cookie)\s*[:=]\s*)[^\s&,]+/gi, '$1[redacted]');
+}
+
+function serialize(value: unknown): string {
+  const seen = new WeakSet<object>();
+  try {
+    return JSON.stringify(value, (key, item) => {
+      if (sensitive.test(key) && !(key === 'name' && typeof item === 'string' && /^\w*Error$/.test(item))) {
+        return '[redacted]';
+      }
+      if (typeof item === 'string') return redact(item);
+      if (typeof item === 'bigint') return item.toString();
+      if (!item || typeof item !== 'object') return item;
+      if (seen.has(item)) return '[circular]';
+      seen.add(item);
+      if (item instanceof Error) {
+        return {
+          name: item.name, message: item.message, code: (item as NodeJS.ErrnoException).code,
+          cause: (item as Error & { cause?: unknown }).cause,
+          stack: typeof window === 'undefined' ? item.stack : undefined,
+        };
+      }
+      return item;
+    });
+  } catch {
+    return '"[unserializable]"';
+  }
+}
+
 class AppLogger {
   private level: LogLevel;
   private environment: string;
@@ -50,8 +85,9 @@ class AppLogger {
 
   private formatMessage(level: LogLevel, message: string, meta?: any): string {
     const timestamp = new Date().toISOString();
-    const contextStr = Object.keys(this.context).length > 0 ? ` ${JSON.stringify(this.context)}` : '';
-    const metaStr = meta ? ` ${JSON.stringify(meta)}` : '';
+    message = redact(message);
+    const contextStr = Object.keys(this.context).length > 0 ? ` ${serialize(this.context)}` : '';
+    const metaStr = meta ? ` ${serialize(meta)}` : '';
 
     if (this.isBrowser) {
       return `[${timestamp}] [${level}]${contextStr} ${message}${metaStr}`;

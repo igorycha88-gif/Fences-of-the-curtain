@@ -152,7 +152,7 @@ else
     log "  PostgreSQL: OK"
 fi
 
-if redis-cli -h 127.0.0.1 -p 6379 -a "${REDIS_PASSWORD:-}" ping 2>/dev/null | grep -q PONG; then
+if REDISCLI_AUTH="${REDIS_PASSWORD:-}" redis-cli --user "${REDIS_USERNAME:-default}" ping 2>/dev/null | grep -qx PONG; then
     log "  Redis: OK"
 else
     log "  WARN: Redis not responding"
@@ -248,7 +248,7 @@ deploy_direct() {
         $DNS_ARGS \
         --restart unless-stopped \
         --env-file "$APP_DIR/.env" \
-        -e PORT=${BLUE_PORT} \
+        -e HOSTNAME=127.0.0.1 -e PORT=${BLUE_PORT} --log-opt max-size=20m --log-opt max-file=5 \
         -e NODE_ENV=production \
         -v /var/www/uploads:/app/public/uploads \
         "$GHCR_IMAGE"
@@ -274,7 +274,7 @@ deploy_blue_green() {
         $DNS_ARGS \
         --restart no \
         --env-file "$APP_DIR/.env" \
-        -e PORT=${GREEN_PORT} \
+        -e HOSTNAME=127.0.0.1 -e PORT=${GREEN_PORT} --log-opt max-size=20m --log-opt max-file=5 \
         -e NODE_ENV=production \
         -v /var/www/uploads:/app/public/uploads \
         "$GHCR_IMAGE"
@@ -307,7 +307,7 @@ deploy_blue_green() {
         $DNS_ARGS \
         --restart unless-stopped \
         --env-file "$APP_DIR/.env" \
-        -e PORT=${BLUE_PORT} \
+        -e HOSTNAME=127.0.0.1 -e PORT=${BLUE_PORT} --log-opt max-size=20m --log-opt max-file=5 \
         -e NODE_ENV=production \
         -v /var/www/uploads:/app/public/uploads \
         "$GHCR_IMAGE"
@@ -325,7 +325,7 @@ deploy_blue_green() {
         $DNS_ARGS \
             --restart unless-stopped \
             --env-file "$APP_DIR/.env" \
-            -e PORT=${BLUE_PORT} \
+            -e HOSTNAME=127.0.0.1 -e PORT=${BLUE_PORT} --log-opt max-size=20m --log-opt max-file=5 \
             -e NODE_ENV=production \
             -v /var/www/uploads:/app/public/uploads \
             "$GHCR_IMAGE"
@@ -397,7 +397,7 @@ if [ "$SMOKE_FAIL" -gt 0 ]; then
         $DNS_ARGS \
             --restart unless-stopped \
             --env-file "$APP_DIR/.env" \
-            -e PORT=${BLUE_PORT} \
+            -e HOSTNAME=127.0.0.1 -e PORT=${BLUE_PORT} --log-opt max-size=20m --log-opt max-file=5 \
             -e NODE_ENV=production \
             -v /var/www/uploads:/app/public/uploads \
             "$PREVIOUS_IMAGE"

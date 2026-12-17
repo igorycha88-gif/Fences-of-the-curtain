@@ -1,0 +1,9 @@
+table inet fences
+flush table inet fences
+table inet fences {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "lo" accept
+        tcp dport { 3000, 3001, 3002, 3003, 5432, 6379, 8099, 9090, 9100, 9113, 9121, 9187 } counter drop
+    }
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Fences production health and Telegram alerts
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/fences/telegram.env
+StateDirectory=fences-watch
+ExecStart=/usr/bin/python3 /etc/fences/watch.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077

@@ -106,7 +106,8 @@ export async function sendAnalyticsNotification(params: {
   if (ip) {
     try {
       location = await getCityByIP(ip);
-    } catch {
+    } catch (error) {
+      logger.warn('Telegram location unavailable', { operation: 'getCityByIP', error });
       location = null;
     }
   }

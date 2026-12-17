@@ -20,11 +20,12 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3001
+      - HOSTNAME=127.0.0.1
       - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@127.0.0.1:5432/fences
       - REDIS_HOST=127.0.0.1
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD}
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@127.0.0.1:6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-default}
       - NEXTAUTH_SECRET=${NEXTAUTH_SECRET}
       - NEXTAUTH_URL=https://zabor-i-naves.ru
       - CRON_SECRET=${CRON_SECRET}

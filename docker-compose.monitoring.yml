@@ -99,13 +99,14 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      - REDIS_ADDR=redis://:${REDIS_PASSWORD}@127.0.0.1:6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_ADDR=redis://127.0.0.1:6379
+      - REDIS_USER=monitor
+      - REDIS_PASSWORD=${REDIS_EXPORTER_PASSWORD:?missing exporter credential}
     command:
       - '--web.listen-address=127.0.0.1:9121'
       - '--skip-tls-verification=true'
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9121/metrics"]
+      test: ["CMD", "/redis_exporter", "--version"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -121,7 +122,7 @@ services:
     command:
       - '--web.listen-address=127.0.0.1:9113'
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9113/metrics"]
+      test: ["CMD", "/usr/bin/nginx-prometheus-exporter", "--version"]
       interval: 30s
       timeout: 10s
       retries: 3

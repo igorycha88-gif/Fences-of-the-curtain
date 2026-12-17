@@ -1,0 +1,13 @@
+[Unit]
+Description=Protect local Fences listeners
+Before=docker.service nginx.service network-pre.target
+After=local-fs.target
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/fences/fences.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
